@@ -149,4 +149,15 @@ export function setPassability(
   return { ...net, edges: { ...net.edges, pass_u: pu, pass_d: pd } };
 }
 
+/** Edge columns of the natural state: dams fully passable, natural barriers and confluences unchanged. */
+export const NATURAL_PASS = { passU: 'pass_u_natural', passD: 'pass_d_natural' } as const;
+
+/** Adds the NATURAL_PASS columns; returns null when the network has no natural barrier. */
+export function withNaturalPass(net: RcNetwork): RcNetwork | null {
+  const type = strCol(net.edges, 'type');
+  if (!type.includes('natural')) return null;
+  const nat = (col: string) => Float64Array.from(numCol(net.edges, col), (x, e) => (type[e] === 'dam' ? 1 : x));
+  return { ...net, edges: { ...net.edges, [NATURAL_PASS.passU]: nat('pass_u'), [NATURAL_PASS.passD]: nat('pass_d') } };
+}
+
 export { nrow };

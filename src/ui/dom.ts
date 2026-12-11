@@ -39,12 +39,33 @@ export function fmt(x: unknown, digits = 6): string {
   return String(x);
 }
 
+/** Like fmt, but never scientific notation: for numbers a reader compares at a glance (percentages, legends). */
+export function fmtPlain(x: unknown, digits = 3): string {
+  if (typeof x !== 'number' || !Number.isFinite(x) || Number.isInteger(x) || x === 0) return fmt(x, digits);
+  const dec = Math.min(12, Math.max(0, digits - 1 - Math.floor(Math.log10(Math.abs(x)))));
+  return x.toFixed(dec).replace(/\.?0+$/, '');
+}
+
+/** Whole numbers with a thin space between thousands (4 985): the one count format of the UI (non-breaking space). */
+export function fmtCount(n: number): string {
+  return Math.round(n).toLocaleString('en-US').replace(/,/g, '\u00a0');
+}
+
+/** Lengths for reading, not for checking: one decimal and the same thousands space (12 345.6). */
+export function fmtLen(x: number): string {
+  return x.toLocaleString('en-US', { maximumFractionDigits: 1 }).replace(/,/g, '\u00a0');
+}
+
 export interface TableOptions {
   limit?: number;
+  /** Header text per column; columns without an entry show their name. */
+  labels?: Record<string, string>;
   digits?: number;
   /** Optional per-cell class (for example a severity colour). */
   cellClass?: (col: string, value: unknown, row: number) => string | undefined;
   onRowClick?: (row: number) => void;
+  /** Columns holding fractions, shown as percentages (the header says so). */
+  percent?: string[];
   /** Do not print the "Showing N of M rows" note. */
   quiet?: boolean;
 }
@@ -53,7 +74,7 @@ export interface TableOptions {
 export function tableEl(t: Table, columns: string[], o: TableOptions = {}): HTMLElement {
   const n = columns.length ? t[columns[0]].length : 0;
   const limit = Math.min(n, o.limit ?? 200);
-  const thead = h('thead', {}, h('tr', {}, columns.map((c) => h('th', {}, c))));
+  const thead = h('thead', {}, h('tr', {}, columns.map((c) => h('th', {}, `${o.labels?.[c] ?? c}${o.percent?.includes(c) ? ' (%)' : ''}`))));
   const tbody = h('tbody');
   for (let i = 0; i < limit; i++) {
     tbody.append(
@@ -62,7 +83,7 @@ export function tableEl(t: Table, columns: string[], o: TableOptions = {}): HTML
         { onClick: o.onRowClick ? () => o.onRowClick!(i) : undefined, class: o.onRowClick ? 'clickable' : '' },
         columns.map((c) => {
           const v = (t[c] as any)[i];
-          return h('td', { class: [typeof v === 'number' ? 'num' : '', o.cellClass?.(c, v, i) ?? ''].join(' ').trim() }, fmt(v, o.digits));
+          return h('td', { class: [typeof v === 'number' ? 'num' : '', o.cellClass?.(c, v, i) ?? ''].join(' ').trim() }, o.percent?.includes(c) && typeof v === 'number' ? fmtPlain(v * 100, o.digits ?? 4) : fmt(v, o.digits));
         }),
       ),
     );
@@ -84,8 +105,8 @@ export function toCsv(t: Table, columns = Object.keys(t)): string {
   return lines.join('\n') + '\n';
 }
 
-export function download(filename: string, text: string, mime = 'text/csv'): void {
-  const url = URL.createObjectURL(new Blob([text], { type: `${mime};charset=utf-8` }));
+export function download(filename: string, content: string | Uint8Array, mime = 'text/csv'): void {
+  const url = URL.createObjectURL(new Blob([content as BlobPart], { type: typeof content === 'string' ? `${mime};charset=utf-8` : mime }));
   const a = h('a', { href: url, download: filename });
   document.body.append(a);
   a.click();
@@ -93,22 +114,110 @@ export function download(filename: string, text: string, mime = 'text/csv'): voi
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** A labelled form row. */
+export type WaButton = HTMLElementTagNameMap['wa-button'];
+export type WaSelect = HTMLElementTagNameMap['wa-select'];
+export type WaInput = HTMLElementTagNameMap['wa-input'];
+
+/**
+ * A labelled form row. A Web Awesome control takes the label and hint itself (it wires them for
+ * screen readers); anything else gets them around it.
+ */
 export function field(label: string, input: HTMLElement, hint?: string): HTMLElement {
-  return h('label', { class: 'field' }, h('span', { class: 'label' }, label), input, hint ? h('small', { class: 'muted' }, hint) : null);
+  if (['wa-input', 'wa-select', 'wa-textarea'].includes(input.localName)) {
+    Object.assign(input, { label, hint: hint ?? '' });
+    return h('div', { class: 'field' }, input);
+  }
+  // a <label> would forward its clicks to the first control inside it: only a native one may sit there
+  const tag = input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement ? 'label' : 'div';
+  return h(tag, { class: 'field' }, h('span', { class: 'label' }, label), input, hint ? h('small', { class: 'muted' }, hint) : null);
 }
 
-export function option(value: string, text = value): HTMLOptionElement {
-  return h('option', { value }, text);
+/** A button: `primary` is the one action of its block (brand fill), `danger` a destructive one (outlined, error colour), the others are outlined. */
+export function button(label: string, onClick: (() => unknown) | null, o: { primary?: boolean; danger?: boolean; attrs?: Record<string, any> } = {}): WaButton {
+  return h(
+    'wa-button',
+    { variant: o.danger ? 'danger' : o.primary ? 'brand' : 'neutral', appearance: o.primary ? 'accent' : 'outlined', size: 's', ...o.attrs, onClick: onClick ?? undefined },
+    label,
+  );
 }
 
-export function select(values: [string, string][] | string[], selected?: string, onChange?: (v: string) => void): HTMLSelectElement {
-  const el = h('select', {}, values.map((v) => (Array.isArray(v) ? option(v[0], v[1]) : option(v))));
-  if (selected !== undefined) el.value = selected;
-  if (onChange) el.addEventListener('change', () => onChange(el.value));
+/**
+ * A file picker: the native input stays hidden (its button cannot take our type), a Web Awesome
+ * button opens it, and a muted line names the chosen files.
+ */
+export function fileInput(label: string, accept: string, onPick: (files: FileList) => void): { el: HTMLElement; input: HTMLInputElement; reset: () => void } {
+  const input = h('input', { type: 'file', multiple: true, hidden: true, accept, tabIndex: -1 });
+  const name = h('span', { class: 'muted file-name' }, 'No file chosen');
+  const pick = button('Choose files…', () => input.click(), { attrs: { 'aria-label': label } });
+  input.addEventListener('change', () => {
+    const files = input.files;
+    name.textContent = files?.length ? [...files].map((f) => f.name).join(', ') : 'No file chosen';
+    if (files?.length) onPick(files);
+  });
+  return { el: h('div', { class: 'file-pick' }, pick, name, input), input, reset: () => { input.value = ''; name.textContent = 'No file chosen'; } };
+}
+
+export function setPrimary(b: WaButton, primary: boolean): void {
+  if (b.variant !== (primary ? 'brand' : 'neutral')) b.variant = primary ? 'brand' : 'neutral';
+  if (b.appearance !== (primary ? 'accent' : 'outlined')) b.appearance = primary ? 'accent' : 'outlined';
+}
+
+export function option(value: string, text = value): HTMLElementTagNameMap['wa-option'] {
+  return h('wa-option', { value }, text);
+}
+
+export function select(values: [string, string][] | string[], selected?: string, onChange?: (v: string) => void): WaSelect {
+  const pairs = values.map((v) => (Array.isArray(v) ? v : [v, v]));
+  // like a native select, nothing chosen means the first option
+  const value = selected !== undefined && pairs.some(([v]) => v === selected) ? selected : pairs[0]?.[0];
+  const el = h('wa-select', { size: 's' }, pairs.map(([v, t]) => option(v, t)));
+  if (value !== undefined) el.value = value;
+  if (onChange) el.addEventListener('change', () => onChange(String(el.value ?? '')));
   return el;
 }
 
-export function numberInput(value: number, o: { min?: number; max?: number; step?: number } = {}): HTMLInputElement {
-  return h('input', { type: 'number', value: String(value), min: o.min, max: o.max, step: o.step ?? 'any' });
+/** Parses a typed number, accepting a decimal comma or point; NaN when it is not a number. */
+export function parseNum(text: string): number {
+  const t = text.trim().replace(/\s/g, '').replace(',', '.');
+  return t === '' || !/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(t) ? NaN : Number(t);
+}
+
+/**
+ * A text field for one number. It accepts "0,5" and "0.5" whatever the browser language is
+ * (a native number field rejects the separator the locale does not use), keeps the arrow-key
+ * stepping, and exposes `valueAsNumber` like a native one (NaN when empty or invalid).
+ */
+export function numberInput(value: number, o: { min?: number; max?: number; step?: number } = {}): WaInput & { readonly valueAsNumber: number } {
+  const el = h('wa-input', { type: 'text', size: 's', inputmode: 'decimal', autocomplete: 'off', value: Number.isFinite(value) ? String(value) : '' }) as WaInput & { readonly valueAsNumber: number };
+  Object.defineProperty(el, 'valueAsNumber', { get: () => parseNum(el.value ?? '') });
+  const txt = () => el.value ?? '';
+  const range = (n: number) => Math.min(o.max ?? Infinity, Math.max(o.min ?? -Infinity, n));
+  const flag = () => {
+    const n = parseNum(txt());
+    const bad = txt().trim() !== '' && (!Number.isFinite(n) || n < (o.min ?? -Infinity) || n > (o.max ?? Infinity));
+    el.setAttribute('aria-invalid', String(bad));
+    el.title = bad ? `Enter a number${o.min !== undefined ? ` from ${o.min}` : ''}${o.max !== undefined ? ` to ${o.max}` : ''}.` : '';
+  };
+  el.addEventListener('input', flag);
+  el.addEventListener('change', () => {
+    // a finished edit: out-of-range values snap to the limit, text that is not a number is cleared
+    const n = parseNum(txt());
+    if (txt().trim() !== '' && !Number.isFinite(n)) el.value = '';
+    else if (Number.isFinite(n) && range(n) !== n) {
+      el.value = String(range(n));
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    flag();
+  });
+  el.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const step = o.step ?? 1;
+    const cur = parseNum(txt());
+    const next = range(+((Number.isFinite(cur) ? cur : (o.min ?? 0)) + (e.key === 'ArrowUp' ? step : -step)).toPrecision(12));
+    el.value = String(next);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  return el;
 }

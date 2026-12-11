@@ -9,10 +9,10 @@ The local folder name is not part of the repo content and does not count.
 
 ## Layout
 - `core/`: C++17 (`dp.h`, `rc_core.cpp`), a plain C API over raw buffers; built to `src/engine/wasm/rc_core.js` (wasm embedded, committed).
-- `src/engine/`: network, spec, index, dindex (leave-one-out), merge (pool results), checks, convert; `core.ts` wraps the wasm.
+- `src/engine/`: network, spec, index, dindex (leave-one-out), merge (pool results), checks, convert, `formula.ts` (derived-weight formulas, R subset), `text.ts` (message helpers); `core.ts` wraps the wasm.
 - `src/geo/`: `pipeline.ts` (rivers, basin, prune, merge_chains, barriers, snap, split, attach, build, as DuckDB spatial SQL), `db.ts` (interface), `db-browser.ts` (duckdb-wasm).
 - `src/worker/`: engine workers (Comlink) and the pool (`client.ts`).
-- `src/ui/`: wizard (10 steps in `steps-*.ts`), `map.ts` (MapLibre, tooltips), `indexForm.ts`, `charts.ts`, `golden.ts` (debug check).
+- `src/ui/`: wizard (8 steps in `steps-*.ts`), `map.ts` (MapLibre, tooltips), `wa.ts` (Web Awesome form controls, built via the helpers in `dom.ts`), `indexForm.ts`, `charts.ts`, `golden.ts` (debug check), `errors.ts` (plain-language errors), `about.ts` (header popovers), `zip.ts` (result bundle).
 - `test/`: Vitest. `test/golden/*.json` come from R (`tools/make_golden.R`); `test/fixtures/` hold other input formats (`tools/make_fixtures.R`).
 - `scripts/`: wasm build, extension download, golden subset for the UI, browser end-to-end test.
 
@@ -41,3 +41,4 @@ The local folder name is not part of the repo content and does not count.
 ## Style
 - Answer the user in Portuguese; code, comments, UI text and docs in English.
 - Match the surrounding code; keep explanations short and concrete.
+- UI follows `DESIGN.md`: colours, spacing (`--s-*`), radius (`--r-*`) and type (`--t-*`) come from the tokens in `src/ui/styles.css`, map colours from `src/ui/palette.ts`.

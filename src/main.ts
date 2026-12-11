@@ -1,3 +1,4 @@
+import './ui/wa';
 import './ui/styles.css';
 import { startApp } from './ui/app';
 

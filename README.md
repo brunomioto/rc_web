@@ -1,27 +1,30 @@
 # rc-web
 
 River connectivity analysis (DCI, PCI and relatives, leave-one-out barrier
-prioritisation) running **100 % in the browser**: a static site, no server, no R.
+prioritisation) that runs entirely in the browser as a static site, with no server and no R.
 It reproduces the numbers of `rc2` (the R implementation) and of the original R package it
 rewrites, to a relative tolerance of 1e-10.
 
-Open the page, load a river layer and a barrier layer (or the bundled Ebro example),
-step through the wizard and get maps, plain-language results and CSV/GeoJSON exports.
+Load a river layer and a barrier layer (or the bundled Ebro example) and step through the
+wizard. It draws maps, explains each result in words and exports CSV and GeoJSON.
 Your files are never uploaded.
 
 ## What the wizard does
 
-1. **Data**: GeoPackage, GeoJSON, shapefile (+ sidecars), GeoParquet or CSV; rivers, dams and,
-   optionally, a separate layer of **natural barriers** (waterfalls).
-2. **Rivers** → 3. **Prune** (live: the map follows what you type) → 4. **Merge** chains →
-5. **Barriers**: editable passabilities, **upstream ↑ and downstream ↓ separately**, for dams and
-   for waterfalls; snapping → 6. **Split** at the barriers and build the network → 7. **Checks**.
-8. **Indices**: presets (DCI, direction-aware DCI, PCI, threshold) with a plain-language
-   explanation, a result card (index, comparison with the barrier-free river), the map coloured
-   reach by reach and the distribution of the reaches.
-9. **Prioritisation**: which dam, fixed alone, improves the index most (top 10, map, full ranking).
+1. Data. GeoPackage, GeoJSON, shapefile (with its sidecar files), GeoParquet or CSV: rivers,
+   dams and, optionally, a separate layer of natural barriers (waterfalls).
+2. Rivers. Reads the river layer and builds the topology.
+3. Prune. Drops small streams and joins unbranched stretches. The map follows what you type.
+4. Barriers. Editable passabilities, upstream (↑) and downstream (↓) separately, for dams and
+   for waterfalls. Each barrier is snapped to the nearest reach, and the step reports how many
+   dams ended up on the network.
+5. Build. Cuts the reaches at the barriers, builds the network and runs the checks.
+6. Indices. Presets (DCI, direction-aware DCI, PCI, threshold) with an explanation in words, a
+   result card (the index and the same index without barriers), the map coloured reach by reach
+   and the distribution of the reaches.
+7. Prioritisation. Which dam, fixed alone, improves the index most (top 10, map, full ranking).
    Waterfalls reduce connectivity but are not ranked.
-10. **Export**: one card per file, with its columns and a preview; hovering a card highlights it on the map.
+8. Export. One card per file, with its columns and a preview. Hovering a card highlights it on the map.
 
 ## Quick start
 
@@ -42,7 +45,7 @@ CDN at run time. Their version must match the DuckDB inside the pinned
 
 ```
 index.html (Vite + TypeScript)
- ├─ UI: wizard (10 steps) + MapLibre GL map + tables           src/ui/
+ ├─ UI: wizard (8 steps) + MapLibre GL map + tables           src/ui/
  ├─ main thread: GeoPipeline + duckdb-wasm (own worker) + spatial   src/geo/
  └─ pool of N engine workers (Comlink)                          src/worker/
      ├─ rc_core.wasm (Emscripten, plain C API)                  core/ → src/engine/wasm/
@@ -61,8 +64,8 @@ index.html (Vite + TypeScript)
 * **src/geo/pipeline.ts**: rivers → basin → prune → merge_chains → barriers (dams, then natural
   barriers) → snap → split → attach → build, as DuckDB spatial SQL.
 * **Parallelism**: the prioritisation is split by dam over N workers (own wasm instance each)
-  and merged (`engine/merge.ts`, identical to a single-worker run). No SharedArrayBuffer, no
-  COOP/COEP, no Emscripten pthreads.
+  and merged (`engine/merge.ts`, identical to a single-worker run). It needs no SharedArrayBuffer,
+  COOP/COEP headers or Emscripten pthreads.
 
 ## Parity
 
@@ -84,7 +87,7 @@ Regenerate: `RC2_DIR=/path/to/rc2/sources npm run golden` (needs R, `pkgload`, `
 then `npm run golden:ui`. Fixtures in other formats: `Rscript tools/make_fixtures.R`.
 The debug mode of the UI (`?debug=1`, Ebro example) says whether the run on screen equals a golden case.
 
-Known, harmless difference: duckdb-wasm ships spatial for DuckDB 1.4.3, the R package used
+Known difference, with no effect on the results: duckdb-wasm ships spatial for DuckDB 1.4.3, the R package used
 for the golden files has a newer DuckDB. `ST_LineSubstring` repeats a vertex at the cut in 8
 of 652 split reaches (same line, same length); lengths and indices agree to 1e-10.
 
@@ -92,7 +95,7 @@ of 652 split reaches (same line, same length); lengths and indices agree to 1e-1
 
 Left out of v1: length `s2`, snap `method = "vertex"` and `topology = "geometry"`
 (tutorial-compatibility modes), the PWA / offline mode. `attach` exists in the pipeline but
-has no wizard step; use "Derived weights" in step 6 for weights computed from reach columns.
+has no wizard step; use "Derived weights" in step 5 (Build) for weights computed from reach columns.
 
 ## Data and licences
 

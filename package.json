@@ -19,6 +19,7 @@
     "golden:ui": "node scripts/make-ui-golden.mjs"
   },
   "dependencies": {
+    "@awesome.me/webawesome": "3.16.0",
     "@duckdb/duckdb-wasm": "1.32.0",
     "comlink": "4.4.2",
     "maplibre-gl": "5.6.0"

@@ -6,6 +6,7 @@
 // of v1: topology = "geometry", snap method = "vertex" and length = "s2".
 import type { RcCore } from '../engine/core';
 import { createNetwork } from '../engine/network';
+import { cnt } from '../engine/text';
 import type { RcNetwork, Table } from '../engine/types';
 import { type Db, type Row, type SqlType, loadTable, sqlId, sqlNum, sqlStr } from './db';
 
@@ -32,7 +33,20 @@ export interface ReadOptions {
 }
 
 let sourceCounter = 0;
+/** Registered shapefiles whose attributes are Latin-1: also passed as an explicit open option. */
+const legacyEncoding = new Set<string>();
+const readOpts = (path: string) => (legacyEncoding.has(path) ? ", open_options = ['ENCODING=ISO-8859-1']" : '');
+
 const registered = new WeakMap<Db, WeakMap<Source, string>>();
+
+function isUtf8(data: Uint8Array): boolean {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(data);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Registers the files of a source once per database; returns the path of the main file. */
 export async function registerSource(db: Db, src: Source): Promise<string> {
@@ -42,7 +56,17 @@ export async function registerSource(db: Db, src: Source): Promise<string> {
   if (known) return known;
   // flat names: sidecar files (.dbf, .shx, ...) must share the basename of the main file
   const prefix = `src${++sourceCounter}_`;
+  // Check the .dbf before registering: registerFileBuffer transfers (detaches) the buffers.
+  const dbf = src.files.find((f) => f.name.toLowerCase().endsWith('.dbf'));
+  const latin1 = !!dbf && !isUtf8(dbf.data);
   for (const f of src.files) await db.registerFile(prefix + f.name, f.data);
+  // A .dbf without a .cpg that is not valid UTF-8 (typically Latin-1 accents) makes GDAL/DuckDB fail
+  // with "Invalid unicode"; declare the legacy code page so the attributes are recoded on read.
+  if (latin1 && !src.files.some((f) => f.name.toLowerCase().endsWith('.cpg'))) {
+    const base = dbf!.name.replace(/\.dbf$/i, '');
+    await db.registerFile(`${prefix}${base}.cpg`, new TextEncoder().encode('ISO-8859-1'));
+    legacyEncoding.add(prefix + src.name);
+  }
   perDb.set(src, prefix + src.name);
   return prefix + src.name;
 }
@@ -67,7 +91,7 @@ export async function listLayers(db: Db, src: Source): Promise<LayerInfo[]> {
   );
   const out: LayerInfo[] = [];
   for (const m of meta) {
-    const d = await db.query(`DESCRIBE SELECT * FROM ST_Read(${sqlStr(path)}, layer = ${sqlStr(m.name)})`);
+    const d = await db.query(`DESCRIBE SELECT * FROM ST_Read(${sqlStr(path)}, layer = ${sqlStr(m.name)}${readOpts(path)})`);
     out.push({
       name: String(m.name),
       geometry: String(m.geometry ?? ''),
@@ -90,6 +114,20 @@ export interface Check {
   message: string;
   hint: string | null;
 }
+
+/** Checks that stop the analysis until the data are fixed or the user accepts them. */
+const BLOCKING = new Set([
+  'topology/single_outlet',
+  'topology/single_network',
+  'topology/endpoint_continuity',
+  'topology/prune_keeps_connectivity',
+  'topology/merged_reaches_contiguous',
+  'barriers/passability_defined',
+]);
+export const isBlocking = (c: Check): boolean =>
+  c.severity !== 'ok' && (BLOCKING.has(`${c.stage}/${c.check}`) || (c.stage === 'weights' && c.check.startsWith('attach_')));
+/** Identifies a check result; it changes when the result changes, so an old acceptance does not carry over. */
+export const checkKey = (c: Check): string => `${c.stage}/${c.check}/${c.message}`;
 
 function checkRow(
   stage: string,
@@ -209,7 +247,7 @@ export class GeoPipeline {
       crs = crs ?? 4326;
     } else {
       const lay = o.layer ? `, layer = ${sqlStr(o.layer)}` : '';
-      from = await this.geomAsGeom(`ST_Read(${sqlStr(path)}${lay})`, src.name);
+      from = await this.geomAsGeom(`ST_Read(${sqlStr(path)}${lay}${readOpts(path)})`, src.name);
       if (crs === undefined) {
         try {
           const meta = await db.query(
@@ -337,7 +375,7 @@ export class GeoPipeline {
       'rc_id',
     );
     this.addCheck(
-      checkRow('input', 'unique_ids', dup, `${dup.length} duplicated reach identifiers.`, 'Reach identifiers must be unique.', 'error'),
+      checkRow('input', 'unique_ids', dup, `${dup.length} duplicated reach ${dup.length === 1 ? 'identifier' : 'identifiers'}.`, 'Reach identifiers must be unique.', 'error'),
     );
     const bad = col<string>(
       await db.query(`SELECT rc_id FROM rc_reaches WHERE geom IS NULL OR ST_GeometryType(geom) <> 'LINESTRING'`),
@@ -348,12 +386,24 @@ export class GeoPipeline {
         'input',
         'linestring_geometry',
         bad,
-        `${bad.length} reaches are not simple LINESTRINGs.`,
-        'Fix or explode multi-part geometries before running the workflow.',
+        `${cnt(bad.length, 'reach', 'reaches')} with a geometry that is not a single line.`,
+        'Explode or fix multi-part geometries, then read the file again.',
         'error',
       ),
     );
     await this.checkEndpoints();
+    // every reach whose downstream reach is not in the file ends a separate network
+    const outlets = col<string>(await db.query('SELECT rc_id FROM rc_reaches WHERE rc_down IS NULL ORDER BY rc_id'), 'rc_id');
+    this.addCheck(
+      checkRow(
+        'topology',
+        'single_outlet',
+        outlets.length > 1 ? outlets : [],
+        `${outlets.length} reaches have no downstream reach: ${outlets.length} separate networks, each with its own indices.`,
+        `If this is one river system, a tributary probably points to a missing reach (for example past the basin edge). Set its "${m.down_id}" to the main outlet and read the file again.`,
+        'warning',
+      ),
+    );
   }
 
   private async utmEpsg(table: string): Promise<number> {
@@ -380,7 +430,7 @@ export class GeoPipeline {
         'topology',
         'endpoint_continuity',
         bad,
-        `${bad.length} reaches do not end where their downstream reach starts.`,
+        `${cnt(bad.length, 'reach', 'reaches')} with a gap to the downstream reach.`,
         'Downstream identifiers and geometry disagree (manual edits or digitisation errors); topology follows the identifiers.',
       ),
     );
@@ -459,8 +509,8 @@ export class GeoPipeline {
         'topology',
         'prune_keeps_connectivity',
         newOut,
-        `Pruning disconnected ${newOut.length} reaches from their downstream reach (${before} outlets before).`,
-        'The pruning rule removed reaches inside the network; use a rule that is monotone downstream.',
+        `Pruning cut ${cnt(newOut.length, 'reach', 'reaches')} off from the downstream reach (${before} outlets before).`,
+        'The rule removed reaches inside the network. Use one that keeps every reach downstream of a kept reach.',
       ),
     );
     // downstream tables are now stale
@@ -524,8 +574,8 @@ export class GeoPipeline {
         'topology',
         'merged_reaches_contiguous',
         gaps,
-        `${gaps.length} merged reaches are not contiguous lines.`,
-        'Gaps between consecutive reaches; check the endpoint_continuity check.',
+        `${cnt(gaps.length, 'merged reach', 'merged reaches')} with gaps in the line.`,
+        'See "Reach continuity".',
       ),
     );
   }
@@ -607,10 +657,10 @@ export class GeoPipeline {
       'bar_id',
     );
     this.addCheck(
-      checkRow('barriers', 'passability_range', pb, `${pb.length} barriers with missing or out-of-range passability.`, 'Passabilities must be within [0, 1].', 'error'),
+      checkRow('barriers', 'passability_range', pb, `${cnt(pb.length, 'barrier')} with a passability that is missing or outside 0 to 1.`, 'Passabilities must be between 0 and 1.', 'error'),
     );
     this.addCheck(
-      checkRow('barriers', 'unique_ids', dup, `${dup.length} duplicated barrier identifiers.`, 'Barrier identifiers must be unique.', 'error'),
+      checkRow('barriers', 'unique_ids', dup, `${dup.length} duplicated barrier ${dup.length === 1 ? 'identifier' : 'identifiers'}.`, 'Barrier identifiers must be unique.', 'error'),
     );
     this.tables.add('rc_barriers');
     for (const t of ['rc_snap', 'rc_nodes']) this.tables.delete(t);
@@ -721,13 +771,13 @@ export class GeoPipeline {
     this.tables.delete('rc_nodes');
     const ids = (s: SnapRow['status']) => rows.filter((r) => r.status === s).map((r) => r.bar_id);
     this.addCheck(
-      checkRow('barriers', 'snapped', unsnapped, `${unsnapped.length} barriers farther than ${maxDist} m from any reach were not snapped.`, 'Check their coordinates, or increase max_dist.'),
+      checkRow('barriers', 'snapped', unsnapped, `${cnt(unsnapped.length, 'barrier')} left out, farther than ${maxDist} m from any reach.`, 'Check their coordinates, or raise the maximum snapping distance.'),
     );
-    this.addCheck(checkRow('barriers', 'duplicates', ids('duplicate'), `${ids('duplicate').length} barriers duplicate another barrier at the same place and were dropped.`, 'Merge duplicated records in the barrier table.', 'info'));
-    this.addCheck(checkRow('barriers', 'headwater', ids('headwater'), `${ids('headwater').length} barriers sit at the upstream end of headwater reaches and were dropped.`, 'They do not separate any reaches.', 'info'));
-    this.addCheck(checkRow('barriers', 'outlet', ids('outlet'), `${ids('outlet').length} barriers sit at the network outlet and were dropped.`, 'They do not separate any reaches.', 'info'));
+    this.addCheck(checkRow('barriers', 'duplicates', ids('duplicate'), `${cnt(ids('duplicate').length, 'barrier')} dropped as a duplicate of another barrier at the same place.`, 'Merge duplicated records in the barrier table.', 'info'));
+    this.addCheck(checkRow('barriers', 'headwater', ids('headwater'), `${cnt(ids('headwater').length, 'barrier')} dropped for sitting at the upstream end of a headwater reach.`, 'They do not separate any reaches.', 'info'));
+    this.addCheck(checkRow('barriers', 'outlet', ids('outlet'), `${cnt(ids('outlet').length, 'barrier')} dropped for sitting at the network outlet.`, 'They do not separate any reaches.', 'info'));
     this.addCheck(
-      checkRow('barriers', 'confluence_dropped', ids('confluence'), `${ids('confluence').length} barriers on confluences were dropped (at_confluence = "drop").`, 'Use at_confluence = "links" to keep them.'),
+      checkRow('barriers', 'confluence_dropped', ids('confluence'), `${cnt(ids('confluence').length, 'barrier')} on a confluence dropped, as set in the Barriers step.`, 'To keep them, choose "Place on the incoming links" under "Barriers on a confluence".'),
     );
     return rows;
   }
@@ -878,8 +928,8 @@ export class GeoPipeline {
         'barriers',
         'one_barrier_per_link',
         conflict,
-        `${conflict.length} barriers fall on a link that already has a barrier and were dropped.`,
-        'Two barriers at the same confluence; keep only one in the barrier table.',
+        `${cnt(conflict.length, 'barrier')} dropped because the link already had a barrier.`,
+        'Two barriers sit at the same confluence. Keep only one in the barrier table.',
         'info',
       ),
     );
@@ -925,8 +975,8 @@ export class GeoPipeline {
         'weights',
         `attach_${columns.join('_')}`,
         miss,
-        `${miss.length} reaches have no point within ${maxDist} m; attached values are missing.`,
-        'Increase max_dist or check the coverage of the point data.',
+        `${cnt(miss.length, 'reach', 'reaches')} with no point within ${maxDist} m, so the attached values are missing.`,
+        'Raise the search distance or check the coverage of the point data.',
       ),
     );
   }
@@ -981,6 +1031,25 @@ export class GeoPipeline {
         properties: Object.fromEntries(props.map((p) => [p, r[p]])),
       })),
     };
+  }
+
+  /**
+   * Barriers with no kept reach within `maxDist` metres but a pruned one in reach (for telling
+   * "too far" from "on a pruned stream"), with the lon/lat point where each would have snapped.
+   */
+  async nearPruned(maxDist: number): Promise<Map<string, [number, number]>> {
+    if (!this.has('rc_reaches_pre_prune')) return new Map();
+    const rows = await this.db.query(
+      `WITH b AS (SELECT bar_id, ${this.toM('geom')} AS g FROM rc_barriers WHERE bar_id NOT IN (SELECT bar_id FROM rc_snap)),
+       r AS (SELECT rc_id, rc_upland, ${this.toM('geom')} AS gm FROM rc_reaches_pre_prune WHERE rc_id NOT IN (SELECT rc_id FROM rc_reaches)),
+       best AS (
+         SELECT b.bar_id, b.g, r.gm FROM b JOIN r ON ST_DWithin(b.g, r.gm, ${sqlNum(maxDist)})
+         QUALIFY row_number() OVER (PARTITION BY b.bar_id ORDER BY ST_Distance(b.g, r.gm), r.rc_upland DESC NULLS LAST) = 1
+       ),
+       p AS (SELECT bar_id, ${this.fromM('ST_LineInterpolatePoint(gm, ST_LineLocatePoint(gm, g))')} AS pt FROM best)
+       SELECT bar_id, ST_X(pt) AS x, ST_Y(pt) AS y FROM p`,
+    );
+    return new Map(rows.map((r) => [String(r.bar_id), [Number(r.x), Number(r.y)] as [number, number]]));
   }
 
   async count(table: string): Promise<number> {

@@ -31,26 +31,31 @@ async function newPage() {
     if (m.type() === 'error') errors.push(`console.error: ${m.text()}`);
   });
   await page.goto(url);
-  await page.waitForFunction(() => document.querySelector('.status')?.textContent?.includes('ready'), null, { timeout: 180_000 });
+  await page.waitForFunction(() => document.querySelector('.status')?.textContent?.toLowerCase().includes('ready'), null, { timeout: 180_000 });
   return page;
 }
 const helpers = (page, tag) => ({
   click: (text) => page.getByRole('button', { name: text, exact: true }).first().click(),
   text: (text, timeout = 120_000) => page.getByText(text).first().waitFor({ timeout }),
-  step: (name) => page.locator('nav.steps button.step', { hasText: name }).click(),
+  step: (name) => page.locator('nav.steps button.step', { has: page.locator('.name', { hasText: name }) }).click(),
   shot: (name) => page.screenshot({ path: `scratch/shot-${tag}-${name}.png` }),
+  // a Web Awesome select: open the n-th one with this label, then click the option
+  choose: async (label, option, nth = 0) => {
+    await page.getByLabel(label).nth(nth).click();
+    await page.getByRole('option', { name: option, exact: true }).filter({ visible: true }).click();
+  },
 });
 
 try {
   // ------------------------------------------------------------------ pass A
   let page = await newPage();
-  let { click, text, step, shot } = helpers(page, 'a');
+  let { click, text, step, shot, choose } = helpers(page, 'a');
   log('engine ready (duckdb-wasm + spatial + rc_core)');
 
   await click('Load the Ebro example');
   await text('2. Rivers');
   await click('Read the rivers');
-  await text('River layer read.');
+  await text('CRS for distances');
   log('rivers read');
 
   // prune: runs by itself, then follows what is typed
@@ -59,40 +64,37 @@ try {
   const kept = async () => (await page.locator('.kv').first().innerText()).replace(/\s+/g, ' ');
   const first = await kept();
   log('prune (80): ' + first);
-  await page.locator('input[type=number]').first().fill('400');
+  await page.locator('input[inputmode=decimal]').first().fill('400');
   await page.waitForFunction((was) => document.querySelector('.kv')?.innerText.replace(/\s+/g, ' ') !== was, first, { timeout: 15_000 });
   const second = await kept();
   log('prune (400, typed, no click): ' + second);
   if (second === first) throw new Error('prune did not update live');
-  await page.locator('input[type=number]').first().fill('80');
+  await page.locator('input[inputmode=decimal]').first().fill('80');
   await page.waitForFunction((was) => document.querySelector('.kv')?.innerText.replace(/\s+/g, ' ') === was, first, { timeout: 15_000 });
-  await page.locator('input[type=number]').nth(1).fill('3');
+  await page.locator('input[inputmode=decimal]').nth(1).fill('3');
   await page.waitForFunction((was) => document.querySelector('.kv')?.innerText.replace(/\s+/g, ' ') !== was, first, { timeout: 15_000 });
   log('prune (order 3, typed): ' + (await kept()));
-  await page.locator('input[type=number]').nth(1).fill('0');
+  await page.locator('input[inputmode=decimal]').nth(1).fill('0');
   await page.waitForFunction((was) => document.querySelector('.kv')?.innerText.replace(/\s+/g, ' ') === was, first, { timeout: 15_000 });
   await shot('3-prune');
 
-  await step('Merge');
-  await click('Merge');
-  await text('Merged.');
+  // merging is part of this step: its result is on screen, and Next confirms it
+  await text('After joining');
+  await click('Next: Barriers');
 
-  await step('Barriers');
   const up = page.getByLabel('↑ Upstream').first();
   if ((await up.inputValue()) !== '0.1') throw new Error('example passability ↑ should start at 0.1');
   await click('Read and snap');
-  await text('Barriers snapped.');
-  log('barriers: ' + (await page.locator('.swatches').innerText()).replace(/\s+/g, ' '));
+  await page.locator('.tally').waitFor();
+  log('barriers: ' + (await page.locator('.tally').innerText()).replace(/\s+/g, ' '));
   await shot('5-barriers');
 
-  await step('Split');
-  await click('Split and build');
-  await text('Network built.');
+  await click('Next: Build');
+  await click('Build the network');
+  await text('Links with a dam');
   log('network: ' + (await page.locator('.kv').last().innerText()).replace(/\s+/g, ' '));
+  await text('All checks');
   await shot('6-split');
-
-  await step('Checks');
-  await text('Checks');
 
   // indices: the default preset is computed on entry
   await step('Indices');
@@ -124,10 +126,11 @@ try {
   await shot('9-priority');
   // heavy kernel: every scenario is a full search, split across the worker pool
   await page.locator('details.advanced > summary').click();
-  await page.getByLabel('Dispersal kernel').selectOption({ label: 'Leptokurtic (two Gaussians)' });
+  await choose('Dispersal kernel', 'Leptokurtic (two Gaussians)');
   await click('Rank the dams');
-  await page.getByText(/Computed in \d+ ms for 100 dams: full · symmetric barriers · leptokurtic/).first().waitFor({ timeout: 300_000 });
-  log((await page.getByText(/Computed in \d+ ms/).first().innerText()).slice(0, 140));
+  await page.locator('progress:not([hidden])').waitFor({ timeout: 30_000 }).catch(() => {});
+  await page.locator('progress').waitFor({ state: 'hidden', timeout: 300_000 });
+  log((await page.locator('.kv', { hasText: 'Dams ranked' }).first().innerText()).replace(/\s+/g, ' ').slice(0, 140));
 
   await step('Export');
   await text('Index results');
@@ -138,7 +141,7 @@ try {
   const handlers = await page.evaluate(() => window.__rc.map.tooltipCount);
   if (handlers > 3) throw new Error(`tooltip handlers accumulate (${handlers})`);
   await step('Barriers');
-  await step('Split');
+  await step('Build');
   await step('Indices');
   await step('Export');
   const after = await page.evaluate(() => ({ handlers: window.__rc.map.tooltipCount, popups: document.querySelectorAll('.rc-tip').length }));
@@ -148,43 +151,46 @@ try {
 
   // ------------------------------------------------------------------ pass B
   page = await newPage();
-  ({ click, text, step, shot } = helpers(page, 'b'));
+  ({ click, text, step, shot, choose } = helpers(page, 'b'));
   const files = page.locator('input[type=file]');
   await files.nth(0).setInputFiles('test/fixtures/ebro_rivers.geojson');
-  await text('Loaded ebro_rivers.geojson');
+  await page.getByLabel('Data source').waitFor();
   await files.nth(1).setInputFiles('test/fixtures/ebro_dams.csv');
   await files.nth(2).setInputFiles('test/fixtures/ebro_falls.csv');
-  await text('Loaded ebro_falls.csv');
+  await page.getByLabel('Barrier id column').nth(1).waitFor();
   // the barrier layers are CSV tables: pick their id columns
-  await page.getByLabel('Barrier id column').first().selectOption('dam_id');
-  await page.getByLabel('Barrier id column').nth(1).selectOption('fall_id');
+  await choose('Barrier id column', 'dam_id', 0);
+  await choose('Barrier id column', 'fall_id', 1);
   await shot('1-data');
   await click('Use these files');
   await text('2. Rivers');
   await click('Read the rivers');
-  await text('River layer read.');
-  await step('Prune');
-  await text('Reaches kept');
-  await step('Merge');
-  await click('Merge');
-  await text('Merged.');
-  await step('Barriers');
+  await text('CRS for distances');
+  // the user's own Ebro files have several outlets: the gate asks for "Continue anyway"
+  const proceed = async (next) => {
+    const any = page.getByRole('button', { name: 'Continue anyway', exact: true });
+    if (await any.count()) await any.first().click();
+    else await click(next);
+  };
+  await proceed('Next: Prune');
+  await proceed('Next: Barriers');
   // dams: 0.1 up / 0.8 down; waterfalls keep their defaults (0 up / 1 down)
   await page.getByLabel('↑ Upstream').first().fill('0.1');
   await page.getByLabel('↓ Downstream').first().fill('0.8');
   await click('Read and snap');
-  await text('Barriers snapped.');
-  const sw = (await page.locator('.swatches').innerText()).replace(/\s+/g, ' ');
+  await page.locator('.tally').waitFor();
+  const sw = (await page.locator('.tally').innerText()).replace(/\s+/g, ' ');
   log('own data barriers: ' + sw);
-  if (!sw.includes('natural barrier on the river')) throw new Error('waterfalls were not placed on the river');
+  if (!sw.includes('natural, on the river')) throw new Error('waterfalls were not placed on the river');
   await shot('5-barriers');
-  await step('Split');
-  await click('Split and build');
-  await text('Network built.');
+  await proceed('Next: Build');
+  await click('Build the network');
+  await text('Links with a dam');
   const kv = (await page.locator('.kv').last().innerText()).replace(/\s+/g, ' ');
   log('own data network: ' + kv);
-  if (!kv.includes('Natural barrier links')) throw new Error('no natural links in the network');
+  if (!kv.includes('Links with a natural barrier')) throw new Error('no natural links in the network');
   await shot('6-split');
+  await proceed('Next: Indices');
   await step('Indices');
   await text('Show the numbers');
   await step('Prioritisation');

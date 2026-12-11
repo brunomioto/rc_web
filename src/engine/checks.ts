@@ -1,5 +1,6 @@
 // Port of rc2/R/checks.R network_checks(): checks shown in their own wizard step.
 import type { Check } from '../geo/pipeline';
+import { cnt } from './text';
 import { numCol, strCol, type RcNetwork } from './types';
 
 function row(
@@ -40,24 +41,24 @@ export function networkChecks(net: RcNetwork): Check[] {
       'topology',
       'single_network',
       nNet > 1 ? net.netNames : [],
-      `${nNet} separate networks (outlets); indices are computed per network.`,
-      'Restrict the input to one basin if a single index is expected.',
-      'info',
+      `${nNet} separate networks (outlets). Indices are computed per network.`,
+      'For a single index, restrict the input to one basin or fix the downstream ids.',
+      'warning',
     ),
     row(
       'topology',
       'multiple_confluences',
       multi,
-      `${multi.length} reaches receive more than two tributaries.`,
-      'Usually harmless; check digitisation errors at these confluences.',
+      `${multi.length} ${multi.length === 1 ? 'reach receives' : 'reaches receive'} more than two tributaries.`,
+      'Rare in nature: look for digitisation errors. The results stay valid.',
       'info',
     ),
     row(
       'barriers',
       'passability_defined',
       passBad,
-      `${passBad.length} barrier edges without pass_u/pass_d; treated as passable.`,
-      'Set passabilities in the barrier table.',
+      `${cnt(passBad.length, 'barrier link')} without passabilities, treated as passable.`,
+      'Set them in the Barriers step.',
     ),
   ];
 }

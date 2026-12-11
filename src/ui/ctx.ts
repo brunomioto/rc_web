@@ -68,27 +68,45 @@ export interface Cfg {
   prune: { minUpland: number; minOrder: number };
   merge: boolean;
   snap: { maxDist: number; endpointTol: number; atConfluence: 'links' | 'drop' };
+  /** Barriers step: draw the snapping (ghosts, move lines, search circles) on the map. */
+  snapOnMap: boolean;
   build: { lengthUnit: 'km' | 'm' | '10km' };
   derived: string;
   /** Index step: preset id ('dci', 'dci-asym', 'pci', 'iic' or 'custom'). */
   indexPreset: string;
   index: IndexCfg;
-  priority: { index: IndexCfg; passU: number; passD: number };
+  /** `inherit`: the ranking improves the index chosen in the Indices step, until the user sets its own. */
+  priority: { index: IndexCfg; inherit: boolean; passU: number; passD: number };
 }
 
 export interface Results {
   index?: {
     opts: IndexOptions;
+    /** The settings this result was computed with (the form may have moved on since). */
+    cfg: IndexCfg;
     /** Whole-network result (type full) or the CAFI-like sum. */
     table: Table;
     /** Per-reach result of the same specification (map, histogram, export). */
     reach?: Table;
-    /** Index of the same specification without barriers, per network and weight (null: not applicable). */
+    /** Index of the same specification without dams (or without any barrier), per network and weight (null: not applicable). */
     baseline?: Table | null;
+    /** The baseline keeps the natural barriers (only dams opened). */
+    natural?: boolean;
     ms: number;
   };
-  dindex?: { opts: IndexOptions; barriers: Barriers; table: Table; ms: number };
+  dindex?: {
+    opts: IndexOptions;
+    /** The settings this ranking was computed with, and the passability once fixed. */
+    cfg: IndexCfg;
+    passU: number;
+    passD: number;
+    barriers: Barriers;
+    table: Table;
+    ms: number;
+  };
   snap?: SnapRow[];
+  /** Dams in the barrier file, before any were left out (for "Ranked N of M"). */
+  damsInFile?: number;
   /** Node geometries (lon/lat) of the built network, by node id. */
   nodesGeo?: GeoJSON.FeatureCollection;
 }
@@ -102,10 +120,19 @@ export interface Ctx {
   net?: RcNetwork;
   results: Results;
   done: boolean[];
+  /** Blocking checks the user chose to continue with (see `isBlocking`), by `checkKey`. */
+  accepted: Set<string>;
   /** Go to a step (0-based). */
   goto(i: number): void;
   /** Mark step `i` done and invalidate everything after it. */
   completed(i: number): void;
+  /** Step `i` produced something new that is not confirmed yet: it is not done, and later steps are out of date. */
+  invalidate(i: number): void;
+  stepTitle(i: number): string;
+  /** Short result of step `i` (for example "4 985 reaches"), shown under its name in the step list. */
+  setOutput(i: number, text: string | undefined): void;
+  /** The network drawn muted under every step's own layers (null removes it). */
+  setBase(data: GeoJSON.FeatureCollection | null): Promise<void>;
   /** Runs `fn` with a busy indicator; shows errors in the step banner. */
   run<T>(label: string, fn: () => Promise<T>): Promise<T | undefined>;
   setStatus(msg: string): void;
@@ -148,14 +175,15 @@ export function defaultCfg(): Cfg {
       naturalsLayers: [],
       isExample: false,
     },
-    pass: { dam: { mode: 'value', up: 0, down: 0 }, natural: { mode: 'value', up: 0, down: 1 } },
+    pass: { dam: { mode: 'value', up: 0.1, down: 0.8 }, natural: { mode: 'value', up: 0, down: 1 } },
     prune: { minUpland: 0, minOrder: 0 },
     merge: true,
     snap: { maxDist: 1000, endpointTol: 1, atConfluence: 'links' },
+    snapOnMap: true,
     build: { lengthUnit: 'km' },
     derived: '',
     indexPreset: 'dci',
     index: defaultIndexCfg(),
-    priority: { index: { ...defaultIndexCfg(), type: 'full' }, passU: 1, passD: 1 },
+    priority: { index: { ...defaultIndexCfg(), type: 'full' }, inherit: true, passU: 1, passD: 1 },
   };
 }

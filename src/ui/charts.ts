@@ -90,15 +90,15 @@ export function histogram(values: ArrayLike<number>, o: { bins?: number; scale?:
 }
 
 /** Horizontal bars: label, bar proportional to value, value text. */
-export function hbars(items: { label: string; value: number; text: string; title?: string }[], o: { max?: number; color?: string } = {}): HTMLElement {
+export function hbars(items: { label: string; value: number; text: string; title?: string; onClick?: () => void }[], o: { max?: number; color?: string } = {}): HTMLElement {
   const max = o.max ?? Math.max(1e-12, ...items.map((i) => i.value));
   return h(
     'div',
     { class: 'hbars' },
     items.map((it) =>
       h(
-        'div',
-        { class: 'hbar', title: it.title },
+        it.onClick ? 'button' : 'div',
+        { class: `hbar${it.onClick ? ' clickable' : ''}`, title: it.title, ...(it.onClick ? { type: 'button', onClick: it.onClick } : {}) },
         h('span', { class: 'hbar-label' }, it.label),
         h('span', { class: 'hbar-track' }, h('span', { class: 'hbar-fill', style: { width: `${Math.max(0.5, (it.value / max) * 100)}%`, background: o.color ?? 'var(--accent)' } })),
         h('span', { class: 'hbar-value' }, it.text),

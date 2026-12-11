@@ -24,9 +24,17 @@ export function toOptions(c: IndexCfg): IndexOptions {
 
 export function describeOptions(c: IndexCfg): string {
   const o = toOptions(c);
-  const conn = o.connectivity ? `${o.connectivity.direction} barriers` : 'no barriers';
-  const d = o.dispersal ? `${o.dispersal.kernel} dispersal (${o.dispersal.par.join(', ')})` : 'no dispersal';
-  return `${c.type}${c.type === 'reach' ? `/${c.mode}` : ''} · ${conn} · ${d} · weight: ${c.weight.join(', ')}`;
+  const kind = c.type === 'sum' ? 'Fragmentation sum' : c.type === 'reach' ? 'Per-reach index' : 'Whole-network index';
+  const conn = !o.connectivity ? 'ignoring barriers' : o.connectivity.direction === 'symmetric' ? 'barriers counted the same both ways' : 'barriers counted separately going up and down';
+  const par = o.dispersal?.par.join(', ');
+  const d = !o.dispersal
+    ? 'no distance decay'
+    : o.dispersal.kernel === 'exponential'
+      ? `exponential distance decay (${par})`
+      : o.dispersal.kernel === 'threshold'
+        ? `threshold distance (${par})`
+        : `leptokurtic dispersal (${par})`;
+  return `${kind}, ${conn}, ${d}, weighted by ${c.weight.join(', ')}.`;
 }
 
 export interface IndexFormOptions {
@@ -51,7 +59,8 @@ export function indexForm(cfg: IndexCfg, net: RcNetwork | undefined, onChange: (
   const num = (key: keyof IndexCfg, label: string, hint?: string, o2: { min?: number; max?: number } = {}) => {
     const inp = numberInput(cfg[key] as number, o2);
     inp.addEventListener('change', () => {
-      cfg[key] = Number(inp.value) as never;
+      if (!Number.isFinite(inp.valueAsNumber)) return; // keep the last valid value
+      cfg[key] = inp.valueAsNumber as never;
       onChange();
     });
     return field(label, inp, hint);
@@ -68,55 +77,56 @@ export function indexForm(cfg: IndexCfg, net: RcNetwork | undefined, onChange: (
         'div',
         { class: 'checks' },
         names.map((w) => {
-          const cb = h('input', { type: 'checkbox', checked: cfg.weight.includes(w) });
+          const cb = h('wa-checkbox', { size: 's', checked: cfg.weight.includes(w) }, w);
           cb.addEventListener('change', () => {
             cfg.weight = cb.checked ? [...cfg.weight, w] : cfg.weight.filter((x) => x !== w);
             if (!cfg.weight.length) cfg.weight = ['length'];
             onChange();
           });
-          return h('label', { class: 'check' }, cb, ' ', w);
+          return cb;
         }),
       );
-    const weights = h('div', {}, box(featured), others.length ? h('details', {}, h('summary', {}, `More columns (${others.length})`), box(others)) : null);
-    out.push(field('Weights', weights, 'Reach columns weighting the index. Several are computed in a single pass.'));
+    const weights = h('div', {}, box(featured), others.length ? h('details', { class: 'fold' }, h('summary', {}, h('span', { class: 'fold-title' }, 'More columns'), h('span', { class: 'badge' }, String(others.length))), box(others)) : null);
+    out.push(field('Weights', weights, 'One or more reach columns.'));
 
     out.push(
       field(
         'Index type',
         select(
-          (o.types ?? ['full', 'reach', 'sum']).map((t) => [t, { full: 'Whole network (one value per network)', reach: 'Per reach', sum: 'CAFI-like sum over barriers' }[t]!] as [string, string]),
+          (o.types ?? ['full', 'reach', 'sum']).map((t) => [t, { full: 'Whole network', reach: 'Per reach', sum: 'CAFI-like sum' }[t]!] as [string, string]),
           cfg.type,
           (v) => {
             cfg.type = v as IndexCfg['type'];
             redraw();
           },
         ),
+        cfg.type === 'sum' ? 'Sum of the habitat each dam cuts off; higher is more fragmented.' : 'Chance that two random points of the river are connected.',
       ),
     );
     if (cfg.type === 'reach' || (o.showMode && cfg.type !== 'sum')) {
       out.push(
         field(
           o.showMode ? 'Reach map shows' : 'Direction of the sum',
-          select([['from', 'from: how reachable each reach is (paths arriving at it)'], ['to', 'to: how well each reach reaches the others (paths leaving it)']], cfg.mode, (v) => ((cfg.mode = v as 'to' | 'from'), onChange())),
+          select([['from', 'Paths arriving at each reach'], ['to', 'Paths leaving each reach']], cfg.mode, (v) => ((cfg.mode = v as 'to' | 'from'), onChange())),
         ),
       );
     }
 
     // barriers
-    const ub = h('input', { type: 'checkbox', checked: cfg.useBarriers || cfg.type === 'sum', disabled: cfg.type === 'sum' });
+    const ub = h('wa-checkbox', { size: 's', checked: cfg.useBarriers || cfg.type === 'sum', disabled: cfg.type === 'sum' }, 'Barriers reduce connectivity (passabilities)');
     ub.addEventListener('change', () => {
       cfg.useBarriers = ub.checked;
       redraw();
     });
-    out.push(field('Barriers', h('label', { class: 'check' }, ub, ' Barriers reduce connectivity (passabilities)')));
+    out.push(field('Barriers', ub));
     if (cfg.useBarriers || cfg.type === 'sum') {
       out.push(
         field(
           'Passability model',
-          select([['symmetric', 'Symmetric: pass_u × pass_d in both directions'], ['asymmetric', 'Asymmetric: pass_d downstream, pass_u upstream']], cfg.direction, (v) => ((cfg.direction = v as IndexCfg['direction']), onChange())),
+          select([['symmetric', 'Symmetric (↑ × ↓ both ways)'], ['asymmetric', 'Asymmetric (↓ going down, ↑ going up)']], cfg.direction, (v) => ((cfg.direction = v as IndexCfg['direction']), onChange())),
         ),
       );
-      out.push(num('passConfluence', 'Passability at confluences', 'Used where pass_u / pass_d are missing; 1 = fully passable.', { min: 0, max: 1 }));
+      out.push(num('passConfluence', 'Passability at confluences', 'Used where tributaries meet, which have no dam. 1 = passable.', { min: 0, max: 1 }));
     }
 
     // dispersal
@@ -132,6 +142,7 @@ export function indexForm(cfg: IndexCfg, net: RcNetwork | undefined, onChange: (
               redraw();
             },
           ),
+          { none: 'Distance does not matter.', exponential: 'The chance falls by a fixed share per unit of length.', threshold: 'Connected only within a set distance.', leptokurtic: 'Most fish stay near, a few travel far.' }[cfg.kernel],
         ),
       );
       if (cfg.kernel === 'exponential' || cfg.kernel === 'threshold') {
@@ -156,10 +167,10 @@ export function indexForm(cfg: IndexCfg, net: RcNetwork | undefined, onChange: (
       if (cfg.kernel !== 'none') {
         const lens = net ? Object.keys(net.nodes).filter((k) => net.nodes[k] instanceof Float64Array) : ['length'];
         out.push(
-          field('Distance field', select(lens, cfg.field, (v) => ((cfg.field = v), onChange())), 'Reach column with the lengths used for distances.'),
+          field('Length column', select(lens, cfg.field, (v) => ((cfg.field = v), onChange()))),
           field(
             'Distance convention',
-            select([['upstream', 'upstream: every link costs the length of the upstream reach'], ['midpoint', 'midpoint: from the middle of one reach to the middle of the other']], cfg.distance, (v) => ((cfg.distance = v as IndexCfg['distance']), onChange())),
+            select([['upstream', 'Upstream (link = upstream reach length)'], ['midpoint', 'Midpoint (reach middle to middle)']], cfg.distance, (v) => ((cfg.distance = v as IndexCfg['distance']), onChange())),
           ),
         );
       }

@@ -13,7 +13,7 @@ import { type Db, type Row, plain } from './db';
 export const DUCKDB_VERSION = 'v1.4.3';
 
 export async function createBrowserDb(onStatus: (msg: string) => void = () => {}): Promise<Db> {
-  onStatus('Starting DuckDB…');
+  onStatus('Starting the spatial engine…');
   const bundle = await duckdb.selectBundle({
     mvp: { mainModule: duckdbMvpWasm, mainWorker: duckdbMvpWorker },
     eh: { mainModule: duckdbEhWasm, mainWorker: duckdbEhWorker },
@@ -24,7 +24,7 @@ export async function createBrowserDb(onStatus: (msg: string) => void = () => {}
   const conn = await db.connect();
 
   const run = async (sql: string) => conn.query(sql);
-  onStatus('Loading the spatial extension…');
+  onStatus('Loading spatial functions…');
   const repo = new URL(`${import.meta.env.BASE_URL}duckdb-ext`, window.location.href).href;
   await run(`SET custom_extension_repository = '${repo}'`);
   for (const ext of ['json', 'spatial']) {
